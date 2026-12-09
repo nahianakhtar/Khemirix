@@ -2299,6 +2299,42 @@ class TestMcpMoeHybridSdk(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_bm25_k1_and_b_tuning_on_hybrid_vault_query(self) -> None:
+        vault = HybridKnowledgeVault(":memory:")
+        vault.upsert(
+            "short-code",
+            "parse_token",
+            "def parse_token(x): return x",
+            ["code"],
+        )
+        vault.upsert(
+            "long-prose",
+            "Overview",
+            "parse_token parse_token " + ("prose " * 80),
+            ["docs"],
+        )
+
+        # Default behavior preserved when k1/b are omitted
+        default_hits = vault.query("parse_token", top_k=2)
+        self.assertEqual(len(default_hits), 2)
+
+        # High length normalization (b=0.95) penalizes the long prose doc so the short code chunk ranks #1 lexically
+        high_b_hits = vault.query("parse_token", top_k=2, bm25_k1=1.2, bm25_b=0.95)
+        high_b_lex = {h.doc_id: h.lexical_rank for h in high_b_hits}
+        self.assertEqual(high_b_lex["short-code"], 1)
+        self.assertEqual(high_b_lex["long-prose"], 2)
+
+        # Zero length normalization (b=0.0) with higher k1 favors higher term frequency in the longer doc
+        low_b_hits = vault.query("parse_token", top_k=2, bm25_k1=2.0, bm25_b=0.0)
+        low_b_lex = {h.doc_id: h.lexical_rank for h in low_b_hits}
+        self.assertEqual(low_b_lex["long-prose"], 1)
+        self.assertEqual(low_b_lex["short-code"], 2)
+
+        with self.assertRaises(ValueError):
+            vault.query("parse_token", bm25_k1=-0.1)
+        with self.assertRaises(ValueError):
+            vault.query("parse_token", bm25_b=1.5)
+
 
 if __name__ == "__main__":
     unittest.main()
