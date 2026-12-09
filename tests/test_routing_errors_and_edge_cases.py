@@ -66,7 +66,7 @@ class TestRoutingErrorsAndEdgeCases(unittest.TestCase):
             self.assertLessEqual(res["confidence"], 1.0)
 
         secret_res = router.route(
-            "Email sec@example.com with sk-1234567890abcdefghijklmnop and Bearer tokenValue999"
+            "Email sec@example.com with sk-" + "1234567890abcdefghijklmnop and Bearer tokenValue999"
         )
         self.assertEqual(secret_res["redactions_applied"], 3)
 

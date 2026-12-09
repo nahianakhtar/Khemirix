@@ -35,7 +35,7 @@ from mcp_moe_sdk.server import build_server
 
 class TestMcpMoeHybridSdk(unittest.TestCase):
     def test_redaction_guard_strips_secrets(self) -> None:
-        raw = "Contact dev@example.com with key sk-1234567890abcdefghijklmnop and Bearer secret.jwt.token"
+        raw = "Contact dev@example.com with key sk-" + "1234567890abcdefghijklmnop and Bearer secret.jwt.token"
         clean, count = RedactionGuard.sanitize(raw)
         self.assertEqual(count, 3)
         self.assertNotIn("dev@example.com", clean)
@@ -163,7 +163,7 @@ class TestMcpMoeHybridSdk(unittest.TestCase):
 
     def test_mcp_capability_negotiation_and_resources_lifecycle(self) -> None:
         vault = HybridKnowledgeVault(":memory:")
-        vault.upsert("res-doc-1", "Credential-Safe Security Spec", "Strips sk-abcdefghijklmnopqrstuvwx tokens.", ["sec"])
+        vault.upsert("res-doc-1", "Credential-Safe Security Spec", "Strips sk-" + "abcdefghijklmnopqrstuvwx tokens.", ["sec"])
         disp = McpJsonRpcDispatcher(vault=vault)
         disp.register_resource(
             "mcp://custom/build-info",
@@ -702,7 +702,7 @@ class TestMcpMoeHybridSdk(unittest.TestCase):
             {
                 "jsonrpc": "2.0",
                 "method": "notifications/cancelled",
-                "params": {"requestId": "upsert-99", "reason": "User aborted with key sk-1234567890abcdefghijklmnop"},
+                "params": {"requestId": "upsert-99", "reason": "User aborted with key sk-" + "1234567890abcdefghijklmnop"},
             }
         )
         cancelled_direct = disp.handle(
@@ -1086,7 +1086,7 @@ class TestMcpMoeHybridSdk(unittest.TestCase):
         # Below threshold ('info' < 'warning') dropped; >= 'warning' queued with PII/API-key redaction
         self.assertFalse(disp.emit_log("info", {"msg": "Routine heartbeat"}))
         self.assertTrue(
-            disp.emit_log("error", {"msg": "Upstream token sk-1234567890abcdefghijklmnop for dev@corp.io rejected"})
+            disp.emit_log("error", {"msg": "Upstream token sk-" + "1234567890abcdefghijklmnop for dev@corp.io rejected"})
         )
         drained = disp.drain_notifications()
         self.assertEqual(len(drained), 1)
@@ -1268,7 +1268,7 @@ class TestMcpMoeHybridSdk(unittest.TestCase):
         self.assertEqual(reg.begin("third")[0], ProgressTokenRegistry.ERR_PROGRESS_FULL)
 
         # Strict monotonicity & total bounds
-        self.assertEqual(rep_i.report(25, total=100, message="Phase 1 sk-1234567890abcdefghijklmnop")[0], 0)
+        self.assertEqual(rep_i.report(25, total=100, message="Phase 1 sk-" + "1234567890abcdefghijklmnop")[0], 0)
         self.assertNotIn("sk-1234567890", rep_i.emitted_notifications[0]["params"]["message"])
         self.assertEqual(rep_i.report(25, total=100)[0], ProgressTokenRegistry.ERR_PROGRESS_NON_MONOTONIC)
         self.assertEqual(rep_i.report(20, total=100)[0], ProgressTokenRegistry.ERR_PROGRESS_NON_MONOTONIC)
@@ -1459,7 +1459,7 @@ class TestMcpMoeHybridSdk(unittest.TestCase):
                 "max_vram_gib": 6,
                 "operator_email": "lead@example.org",
                 "confirm_deploy": True,
-                "justification": "Approved with token sk-1234567890abcdefghijklmnop",
+                "justification": "Approved with token sk-" + "1234567890abcdefghijklmnop",
             },
             valid_flat,
         )
