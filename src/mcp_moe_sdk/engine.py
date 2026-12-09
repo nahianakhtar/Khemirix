@@ -211,9 +211,15 @@ class HybridKnowledgeVault:
         top_k: int = 5,
         rrf_k: int = 60,
         *,
+        bm25_k1: float | None = None,
+        bm25_b: float | None = None,
         cancel_token: CancellationToken | None = None,
         progress_reporter: ProgressReporter | None = None,
     ) -> list[SearchHit]:
+        if bm25_k1 is not None and bm25_k1 < 0:
+            raise ValueError("bm25_k1 must be >= 0")
+        if bm25_b is not None and not (0.0 <= bm25_b <= 1.0):
+            raise ValueError("bm25_b must be between 0.0 and 1.0")
         if cancel_token is not None:
             cancel_token.raise_if_cancelled()
         if progress_reporter is not None:
@@ -224,23 +230,78 @@ class HybridKnowledgeVault:
         fts_highlights: dict[str, tuple[str, str, str]] = {}
         if q_tokens:
             fts_expr = " OR ".join(f'"{t}"' for t in q_tokens[:12])
-            rows = self.conn.execute(
-                """
-                SELECT
-                    doc_id,
-                    snippet(documents_fts, 2, char(1), char(2), '...', 24),
-                    highlight(documents_fts, 1, char(1), char(2)),
-                    highlight(documents_fts, 2, char(1), char(2))
-                FROM documents_fts
-                WHERE documents_fts MATCH ?
-                ORDER BY bm25(documents_fts)
-                LIMIT 50
-                """,
-                (fts_expr,),
-            ).fetchall()
-            for rank_idx, (did, raw_snip, hl_title, hl_body) in enumerate(rows, start=1):
-                lex_ranks[did] = rank_idx
-                fts_highlights[did] = (raw_snip or "", hl_title or "", hl_body or "")
+            if bm25_k1 is None and bm25_b is None:
+                rows = self.conn.execute(
+                    """
+                    SELECT
+                        doc_id,
+                        snippet(documents_fts, 2, char(1), char(2), '...', 24),
+                        highlight(documents_fts, 1, char(1), char(2)),
+                        highlight(documents_fts, 2, char(1), char(2))
+                    FROM documents_fts
+                    WHERE documents_fts MATCH ?
+                    ORDER BY bm25(documents_fts)
+                    LIMIT 50
+                    """,
+                    (fts_expr,),
+                ).fetchall()
+                for rank_idx, (did, raw_snip, hl_title, hl_body) in enumerate(rows, start=1):
+                    lex_ranks[did] = rank_idx
+                    fts_highlights[did] = (raw_snip or "", hl_title or "", hl_body or "")
+            else:
+                k1 = 1.2 if bm25_k1 is None else float(bm25_k1)
+                b = 0.75 if bm25_b is None else float(bm25_b)
+                rows = self.conn.execute(
+                    """
+                    SELECT
+                        f.doc_id,
+                        snippet(documents_fts, 2, char(1), char(2), '...', 24),
+                        highlight(documents_fts, 1, char(1), char(2)),
+                        highlight(documents_fts, 2, char(1), char(2)),
+                        d.title,
+                        d.body,
+                        d.tags
+                    FROM documents_fts f
+                    JOIN documents d ON d.doc_id = f.doc_id
+                    WHERE documents_fts MATCH ?
+                    """,
+                    (fts_expr,),
+                ).fetchall()
+                if rows:
+                    corpus_rows = self.conn.execute("SELECT title, body, tags FROM documents").fetchall()
+                    total_docs = max(1, len(corpus_rows))
+                    total_len = 0
+                    q_terms = [t.lower() for t in q_tokens[:12]]
+                    df_counts: dict[str, int] = {t: 0 for t in q_terms}
+                    for c_title, c_body, c_tags in corpus_rows:
+                        c_toks = re.findall(r"[A-Za-z0-9_]+", f"{c_title} {c_body} {c_tags}".lower())
+                        total_len += len(c_toks)
+                        c_set = set(c_toks)
+                        for t in df_counts:
+                            if t in c_set:
+                                df_counts[t] += 1
+                    avgdl = max(1.0, total_len / total_docs)
+                    scored_lex: list[tuple[float, str, str, str, str]] = []
+                    for did, raw_snip, hl_title, hl_body, d_title, d_body, d_tags in rows:
+                        d_toks = re.findall(r"[A-Za-z0-9_]+", f"{d_title} {d_body} {d_tags}".lower())
+                        dl = len(d_toks)
+                        tf_map: dict[str, int] = {}
+                        for tok in d_toks:
+                            tf_map[tok] = tf_map.get(tok, 0) + 1
+                        bm25_score = 0.0
+                        for t in q_terms:
+                            tf = tf_map.get(t, 0)
+                            if tf == 0:
+                                continue
+                            df = df_counts.get(t, 0)
+                            idf = math.log((total_docs - df + 0.5) / (df + 0.5) + 1.0)
+                            denom = tf + k1 * (1.0 - b + b * (dl / avgdl))
+                            bm25_score += idf * ((tf * (k1 + 1.0)) / denom) if denom > 0 else 0.0
+                        scored_lex.append((bm25_score, did, raw_snip or "", hl_title or "", hl_body or ""))
+                    scored_lex.sort(key=lambda item: (-item[0], item[1]))
+                    for rank_idx, (_, did, raw_snip, hl_title, hl_body) in enumerate(scored_lex[:50], start=1):
+                        lex_ranks[did] = rank_idx
+                        fts_highlights[did] = (raw_snip, hl_title, hl_body)
 
         if cancel_token is not None:
             cancel_token.raise_if_cancelled()
@@ -293,6 +354,28 @@ class HybridKnowledgeVault:
                 )
             )
         return fused
+
+    def query(
+        self,
+        query: str,
+        top_k: int = 5,
+        rrf_k: int = 60,
+        *,
+        bm25_k1: float | None = None,
+        bm25_b: float | None = None,
+        cancel_token: CancellationToken | None = None,
+        progress_reporter: ProgressReporter | None = None,
+    ) -> list[SearchHit]:
+        """Alias for hybrid_search supporting optional BM25 (k1, b) tuning."""
+        return self.hybrid_search(
+            query,
+            top_k=top_k,
+            rrf_k=rrf_k,
+            bm25_k1=bm25_k1,
+            bm25_b=bm25_b,
+            cancel_token=cancel_token,
+            progress_reporter=progress_reporter,
+        )
 
     def get_document(self, doc_id: str) -> dict[str, Any] | None:
         row = self.conn.execute(
