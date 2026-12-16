@@ -2302,3 +2302,29 @@ class TestMcpMoeHybridSdk(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_bm25_k1_b_tuning_deterministic_and_validated() -> None:
+    import pytest
+
+    from mcp_moe_sdk.engine import HybridKnowledgeVault
+
+    vault = HybridKnowledgeVault(":memory:")
+    vault.upsert("short_code", "crc32c helper", "crc32c fast hash", ["rust"])
+    vault.upsert(
+        "long_prose",
+        "crc32c overview",
+        "crc32c " + ("documentation context filler words " * 40),
+        ["docs"],
+    )
+
+    default_hits = vault.hybrid_search("crc32c", top_k=2)
+    tuned_hits = vault.hybrid_search("crc32c", top_k=2, bm25_k1=1.5, bm25_b=0.2)
+    assert len(default_hits) == 2
+    assert len(tuned_hits) == 2
+    assert tuned_hits[0].doc_id == "short_code"
+
+    with pytest.raises(ValueError):
+        vault.hybrid_search("crc32c", bm25_b=1.5)
+    with pytest.raises(ValueError):
+        vault.hybrid_search("crc32c", bm25_k1=-0.1)
