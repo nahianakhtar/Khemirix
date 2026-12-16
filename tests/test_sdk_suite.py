@@ -2306,6 +2306,7 @@ if __name__ == "__main__":
 
 def test_bm25_k1_b_tuning_deterministic_and_validated() -> None:
     import pytest
+
     from mcp_moe_sdk.engine import HybridKnowledgeVault
 
     vault = HybridKnowledgeVault(":memory:")
