@@ -211,11 +211,17 @@ class HybridKnowledgeVault:
         top_k: int = 5,
         rrf_k: int = 60,
         *,
+        bm25_k1: float | None = None,
+        bm25_b: float | None = None,
         cancel_token: CancellationToken | None = None,
         progress_reporter: ProgressReporter | None = None,
     ) -> list[SearchHit]:
         if cancel_token is not None:
             cancel_token.raise_if_cancelled()
+        if bm25_k1 is not None and (bm25_k1 < 0.0 or not math.isfinite(bm25_k1)):
+            raise ValueError("bm25_k1 must be a finite non-negative float")
+        if bm25_b is not None and (bm25_b < 0.0 or bm25_b > 1.0 or not math.isfinite(bm25_b)):
+            raise ValueError("bm25_b must be in [0.0, 1.0]")
         if progress_reporter is not None:
             progress_reporter.report(1, 3, "Scanning SQLite WAL FTS5 lexical BM25 index")
         clean_q, _ = RedactionGuard.sanitize(query)
@@ -238,9 +244,48 @@ class HybridKnowledgeVault:
                 """,
                 (fts_expr,),
             ).fetchall()
-            for rank_idx, (did, raw_snip, hl_title, hl_body) in enumerate(rows, start=1):
-                lex_ranks[did] = rank_idx
-                fts_highlights[did] = (raw_snip or "", hl_title or "", hl_body or "")
+            if bm25_k1 is None and bm25_b is None:
+                for rank_idx, (did, raw_snip, hl_title, hl_body) in enumerate(rows, start=1):
+                    lex_ranks[did] = rank_idx
+                    fts_highlights[did] = (raw_snip or "", hl_title or "", hl_body or "")
+            else:
+                k1 = 1.2 if bm25_k1 is None else float(bm25_k1)
+                b = 0.75 if bm25_b is None else float(bm25_b)
+                for did, raw_snip, hl_title, hl_body in rows:
+                    fts_highlights[did] = (raw_snip or "", hl_title or "", hl_body or "")
+                q_terms = [t.lower() for t in q_tokens[:12]]
+                corpus_rows = self.conn.execute("SELECT doc_id, title, body, tags FROM documents").fetchall()
+                doc_tokens: dict[str, list[str]] = {}
+                df: dict[str, int] = {t: 0 for t in set(q_terms)}
+                for did, title, body, tags in corpus_rows:
+                    toks = re.findall(r"[a-z0-9_]+", f"{title} {body} {tags}".lower())
+                    doc_tokens[did] = toks
+                    tok_set = set(toks)
+                    for qt in df:
+                        if qt in tok_set:
+                            df[qt] += 1
+                n_docs = max(1, len(doc_tokens))
+                avgdl = (sum(len(v) for v in doc_tokens.values()) / n_docs) or 1.0
+                bm25_scored: list[tuple[float, str]] = []
+                for did, _, _, _ in rows:
+                    toks = doc_tokens.get(did, [])
+                    dl = len(toks)
+                    tf_counts: dict[str, int] = {}
+                    for tk in toks:
+                        tf_counts[tk] = tf_counts.get(tk, 0) + 1
+                    score_val = 0.0
+                    for qt in q_terms:
+                        tf = tf_counts.get(qt, 0)
+                        if tf == 0:
+                            continue
+                        n_q = df.get(qt, 0)
+                        idf = math.log(((n_docs - n_q + 0.5) / (n_q + 0.5)) + 1.0)
+                        denom = tf + k1 * (1.0 - b + b * (dl / avgdl))
+                        score_val += idf * ((tf * (k1 + 1.0)) / (denom or 1.0))
+                    bm25_scored.append((round(score_val, 8), did))
+                bm25_scored.sort(key=lambda item: (-item[0], item[1]))
+                for rank_idx, (_, did) in enumerate(bm25_scored, start=1):
+                    lex_ranks[did] = rank_idx
 
         if cancel_token is not None:
             cancel_token.raise_if_cancelled()
