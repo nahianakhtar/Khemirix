@@ -1,4 +1,4 @@
-"""Full-Stack HTTP + MCP Streamable JSON-RPC Server + Interactive Dark Bento Web Showcase."""
+"""Full-Stack HTTP + MCP Streamable JSON-RPC Server + Interactive Dark Bento Web Demo."""
 
 from __future__ import annotations
 
